@@ -217,12 +217,12 @@ jobs:
       - name: Smoke-test installed ${{ matrix.kind }}
         shell: bash
         run: |
+          repo="$(pwd -W 2>/dev/null || pwd)"
           if [ "${{ matrix.kind }}" = "wheel" ]; then
-            artifact="$(ls "$PWD"/dist/capwx-*.whl)"
+            artifact="$(ls "$repo"/dist/capwx-*.whl)"
           else
-            artifact="$(ls "$PWD"/dist/capwx-*.tar.gz)"
+            artifact="$(ls "$repo"/dist/capwx-*.tar.gz)"
           fi
-          repo="$PWD"
           cd "$RUNNER_TEMP"
           uv run --isolated --no-project --with "${artifact}[django]" python "$repo/scripts/smoke_dist.py" --forbid-path "$repo/src"
 
