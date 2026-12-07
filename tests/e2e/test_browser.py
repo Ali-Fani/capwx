@@ -155,7 +155,7 @@ def test_blocking_site_rejects_playwright_chromium(recorder: Recorder, e2e_base_
 
     # Documented behaviour (plan §13.3): the probe sees automation, the server refuses the
     # solution with instr_automated_browser, and the widget shows an error, not a token.
-    assert not seen["token"], "a headless Playwright Chromium passed the blocking site"
+    assert not seen["token"], "a headless Playwright browser passed the blocking site"
     assert seen["redeem_status"] == 403, seen
     assert seen["redeem_body"] == {"success": False, "error": "instr_automated_browser"}, seen
     errors = [e for e in seen["events"] if e["type"] == "error"]

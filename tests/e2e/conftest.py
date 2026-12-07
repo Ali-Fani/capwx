@@ -4,9 +4,10 @@
   ``StaticFilesHandler``, so ``/static/capwx/cap.min.js`` and the wasm files are the real vendored
   ones. ``pytest-django``'s ``live_server`` is not used: it requests ``transactional_db``, and the
   test settings deliberately have no database.
-- ``browser``: one headless Chromium per session. ``CAPWX_E2E_CHROME`` may name a Chrome/Chromium
-  executable; otherwise Playwright's bundled Chromium is used when present, else the installed
-  Google Chrome channel.
+- ``browser``: one headless Playwright browser per session, selected by ``CAPWX_E2E_BROWSER``
+  (``chromium`` by default, or ``firefox`` / ``webkit``). For Chromium, ``CAPWX_E2E_CHROME`` may
+  name a Chrome/Chromium executable; otherwise Playwright's bundled Chromium is used when present,
+  else the installed Google Chrome channel.
 - ``recorder``: a per-test page with request/response/console recording and a init script that
   captures the widget's ``solve`` and ``error`` events.
 """
@@ -25,7 +26,9 @@ from tests.e2e.support import BASE_HOST, Recorder
 
 # Playwright is an optional dev dependency (the `e2e` group). Without it the browser test
 # module cannot even be imported, so skip collecting it instead of erroring.
-collect_ignore = [] if importlib.util.find_spec("playwright") else ["test_browser.py"]
+collect_ignore = (
+    [] if importlib.util.find_spec("playwright") else ["test_browser.py", "test_fastapi_browser.py"]
+)
 
 # Records widget events in the page. Capture phase on window sees non-bubbling CustomEvents
 # dispatched on <cap-widget>.
@@ -71,12 +74,24 @@ def _launch_options(playwright: Any) -> dict[str, Any]:
     return {"channel": "chrome"}
 
 
+_SUPPORTED_BROWSERS = ("chromium", "firefox", "webkit")
+
+
 @pytest.fixture(scope="session")
 def browser() -> Iterator[Any]:
     from playwright.sync_api import sync_playwright
 
+    browser_name = os.environ.get("CAPWX_E2E_BROWSER", "chromium").strip().lower()
+    if browser_name not in _SUPPORTED_BROWSERS:
+        raise ValueError(
+            f"Unsupported CAPWX_E2E_BROWSER={browser_name!r}; expected one of {_SUPPORTED_BROWSERS}"
+        )
+
     with sync_playwright() as playwright:
-        instance = playwright.chromium.launch(headless=True, **_launch_options(playwright))
+        if browser_name == "chromium":
+            instance = playwright.chromium.launch(headless=True, **_launch_options(playwright))
+        else:
+            instance = getattr(playwright, browser_name).launch(headless=True)
         try:
             yield instance
         finally:
