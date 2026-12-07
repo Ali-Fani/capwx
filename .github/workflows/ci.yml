@@ -4,6 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -40,14 +44,82 @@ jobs:
       - name: Sync dependencies
         run: uv sync --group dev --extra django --extra ninja --extra drf --extra bolt --extra fastapi --python ${{ matrix.python }}
       - name: "Unit tests with coverage (fails under 90% on src/capwx)"
+        if: matrix.os == 'ubuntu-24.04' && matrix.python == '3.12'
         run: |
           uv run --python ${{ matrix.python }} coverage run -m pytest
           uv run coverage report
+      - name: Unit tests
+        if: matrix.os != 'ubuntu-24.04' || matrix.python != '3.12'
+        run: uv run --python ${{ matrix.python }} pytest
+
+  unit-django:
+    name: unit (py${{ matrix.python }}, django ${{ matrix.django }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.12", "3.14"]
+        django: ["4.2", "5.2", "6.0"]
+        exclude:
+          - python: "3.10"
+            django: "6.0"
+          - python: "3.14"
+            django: "4.2"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: Install Python ${{ matrix.python }}
+        run: uv python install ${{ matrix.python }}
+      - name: Sync dependencies
+        run: uv sync --group dev --extra django --extra ninja --extra drf --python ${{ matrix.python }}
+      - name: Install Django ${{ matrix.django }}
+        run: uv pip install "django~=${{ matrix.django }}.0"
+      - name: Unit tests
+        run: uv run --no-sync pytest
+
+  unit-lowest-deps:
+    name: unit (lowest deps, py3.12)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: Install Python 3.12
+        run: uv python install 3.12
+      - name: Sync lowest-direct dependencies
+        run: uv sync --resolution lowest-direct --group dev --extra django --extra ninja --extra drf --extra bolt --extra fastapi --extra redis --python 3.12
+      - name: Record resolved versions
+        run: uv pip list
+      - name: Unit tests
+        run: uv run --no-sync pytest
+
+  unit-arm:
+    name: unit (py${{ matrix.python }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-11-arm]
+        python: ["3.12"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: Install Python ${{ matrix.python }}
+        run: uv python install ${{ matrix.python }}
+      - name: Sync dependencies
+        run: uv sync --group dev --extra django --extra ninja --extra drf --extra fastapi --python ${{ matrix.python }}
+      - name: Verify HashWX is available
+        run: uv run --python ${{ matrix.python }} python -c "import capwx; assert capwx.hashwx_available()"
+      - name: Unit tests
+        run: uv run --python ${{ matrix.python }} pytest
 
   unit-no-wasmtime:
     # Platforms without a wasmtime wheel: capwx must import and run sha256-pow without it.
-    name: unit without wasmtime (ubuntu)
-    runs-on: ubuntu-24.04
+    name: unit without wasmtime (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.2
@@ -79,16 +151,22 @@ jobs:
         run: uv run pytest tests/test_stores.py -v
 
   e2e:
-    name: browser e2e (chromium)
+    name: browser e2e (${{ matrix.browser }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.3.2
       - name: Sync dependencies
-        run: uv sync --group dev --group e2e --extra django --extra ninja --extra drf --extra bolt
-      - name: Install Chromium
-        run: uv run playwright install --with-deps chromium
+        run: uv sync --group dev --group e2e --extra django --extra ninja --extra drf --extra bolt --extra fastapi
+      - name: Install ${{ matrix.browser }}
+        run: uv run playwright install --with-deps ${{ matrix.browser }}
       - name: Browser e2e tests (real cap-widget)
+        env:
+          CAPWX_E2E_BROWSER: ${{ matrix.browser }}
         run: uv run pytest -m e2e tests/e2e -v
 
   node:
@@ -104,6 +182,67 @@ jobs:
         run: uv sync --group dev --extra django --extra ninja --extra drf --extra bolt
       - name: Node interop tests (capjs-core installed in a temp dir by the test)
         run: uv run pytest -m node tests/test_interop_node.py -v
+
+  dist:
+    name: build and check distributions
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Check distribution contents
+        run: uv run --no-project python scripts/check_dist.py dist
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ci-dist
+          path: dist/
+
+  test-dist:
+    name: smoke-test ${{ matrix.kind }} (${{ matrix.os }})
+    needs: dist
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+        kind: [wheel, sdist]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - uses: actions/download-artifact@v8
+        with:
+          name: ci-dist
+          path: dist/
+      - name: Smoke-test installed ${{ matrix.kind }}
+        shell: bash
+        run: |
+          if [ "${{ matrix.kind }}" = "wheel" ]; then
+            artifact="$(ls "$PWD"/dist/capwx-*.whl)"
+          else
+            artifact="$(ls "$PWD"/dist/capwx-*.tar.gz)"
+          fi
+          repo="$PWD"
+          cd "$RUNNER_TEMP"
+          uv run --isolated --no-project --with "${artifact}[django]" python "$repo/scripts/smoke_dist.py" --forbid-path "$repo/src"
+
+  unit-experimental:
+    name: unit (experimental py${{ matrix.python }})
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.14t", "3.15"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.3.2
+      - name: Install Python ${{ matrix.python }}
+        run: uv python install ${{ matrix.python }}
+      - name: Sync dependencies
+        run: uv sync --group dev --extra django --extra ninja --extra drf --extra fastapi --python ${{ matrix.python }}
+      - name: Unit tests
+        run: uv run --python ${{ matrix.python }} pytest
 
   bench:
     # Advisory: reports numbers on every push and pull request, never blocks a merge.
